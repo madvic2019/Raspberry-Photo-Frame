@@ -250,7 +250,7 @@ def launchSolar(delay,scanner=None,wait=None) :
                          '--no-sandbox',
                          '--kiosk',
                          '--log-level=3',
-                         'http://pi4.local:1880/ui'])
+                         config.SOLAR_SERVER])
   subprocess.Popen([config.KEYCOMM,'mousemove','0','0'])
   logger.info("Launch Solar Production with pid %d",proc.pid)
   

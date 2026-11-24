@@ -49,6 +49,7 @@ NUMBEROFROUNDS = 1 # number of rounds before re-fetching images 0 means after on
 SHOW_WEATHER_TIME = 300 # time to show weather info in seconds
 LOG_FILE = 'framegeo.log' # log file name
 LOG_LEVEL = 'INFO' # DEBUG, INFO, WARNING, ERROR, CRITICAL
+SOLAR_SERVER = 'http://bilbo.local:1880/ui'
 
 FPS = 20
 FIT = True
