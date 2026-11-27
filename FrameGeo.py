@@ -435,101 +435,117 @@ def tidy_name(path_name):
     name = ''.join([c for c in name if c in config.CODEPOINTS])
     return name
   
+import json
+import urllib.request
+from typing import Any
+
+
+def fetch_photo_payload(req_url: str, timeout: float = 10.0) -> dict[str, Any]:
+    """Fetch and decode the photo cache JSON object from `req_url`."""
+    with urllib.request.urlopen(req_url, timeout=timeout) as resp:
+        status = getattr(resp, "status", None)
+        if status is not None and not (200 <= status < 300):
+            raise RuntimeError(f"Unexpected HTTP status {status} from {req_url}")
+
+        charset = resp.headers.get_content_charset() or "utf-8"
+        raw_text = resp.read().decode(charset)
+
+    data = json.loads(raw_text)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object, got {type(data).__name__}")
+    return data
+
+import random
+from typing import Callable
+
+def collect_photo_files(
+    startdir: str,
+    shuffle: bool,
+    *,
+    names_list_url: str,
+    host_to_container: Callable[[str], str],
+    container_to_host: Callable[[str], str],
+    fetch_payload: Callable[[str], dict],
+    rng: random.Random | None = None,
+) -> tuple[list[str], tuple[str, object, object, object]]:
+    """Retrieve photo filenames for `startdir`, convert to host paths, and build the FS fingerprint."""
+    container_dir = host_to_container(startdir)
+    req_url = f"{names_list_url}{container_dir}"
+    data = fetch_payload(req_url)
+
+    photos = data.get("photos")
+    if not isinstance(photos, list):
+        raise ValueError(f"Expected 'photos' list in payload, got {type(photos).__name__}")
+
+    file_count = data.get("total")
+    max_mtime = data.get("mtime")
+    dir_count = data.get("dircount")
+
+    new_files = [container_to_host(filename) for filename in photos]
+
+    if shuffle:
+        if rng is not None:
+            rng.shuffle(new_files)
+        else:
+            random.shuffle(new_files)
+    else:
+        new_files.sort()
+
+    fingerprint = (startdir, dir_count, file_count, max_mtime)
+    return new_files, fingerprint
 
 
 ####################################################
 # New scan files + fill files list on separate Thread
 #######################################################
 def scan_files_thread(startdir, shuffle, filelist_cache):
-    """
-    Hilo en background que:
-      - recorre el árbol de directorios
-      - construye la lista de imágenes (new_files)
-      - calcula fingerprint del FS (dir_count, file_count, max_mtime)
-      - persiste un snapshot coherente (fs + files) en filelist_cache
-      - deja el resultado en scan_result / scan_fs_state para que
-        el hilo principal haga el swap cuando quiera.
-    """
     global scan_result, scan_in_progress, scan_fs_state
     scan_in_progress = True
     logger.info("Background scan started in %s", startdir)
 
-    new_files = []
-    dir_count = 0
-    file_count = 0
-    max_mtime = 0.0
-
-    extensions = ['.png', '.jpg', '.jpeg', '.bmp']
-
-    for root, _dirnames, filenames in os.walk(startdir):
-        dir_count += 1
-
-        # mtime del directorio
-        try:
-            mtime_dir = os.stat(root).st_mtime
-            if mtime_dir > max_mtime:
-                max_mtime = mtime_dir
-        except Exception:
-            pass
-
-        for filename in filenames:
-            ext = os.path.splitext(filename)[1].lower()
-            if ext in extensions and not filename.startswith('.') and '.AppleDouble' not in root:
-                path = os.path.join(root, filename)
-                new_files.append(path)
-                file_count += 1
-
-                # mtime del fichero
-                try:
-                    mtime_file = os.stat(path).st_mtime
-                    if mtime_file > max_mtime:
-                        max_mtime = mtime_file
-                except Exception:
-                    pass
-
-                # opcional: log de progreso si hay MUCHOS ficheros
-                if file_count % 1000 == 0:
-                    logger.info("Scanned %d image files so far...", file_count)
-
-    # Ordenación / shuffle
-    if shuffle:
-        random.shuffle(new_files)
-    else:
-        new_files.sort()
-
-    # Fingerprint del filesystem
-    fingerprint = (startdir,dir_count, file_count, max_mtime)
-
-    # Construir snapshot para persistir en disco
-    snapshot = {
-        "version": 1,
-        "created": time.time(),
-        "fs": {
-            "fingerprint": fingerprint
-        },
-        "files": new_files
-    }
-
-    # Persistencia atómica del snapshot
     try:
-        atomic_write_json(filelist_cache, snapshot)
-        logger.info("File list snapshot written to %s", filelist_cache)
-    except Exception as e:
-        logger.warning("Could not write file list snapshot: %s", str(e))
+        new_files, fingerprint = collect_photo_files(
+            startdir,
+            shuffle,
+            names_list_url=config.NAMES_LIST_URL,
+            host_to_container=config.host_to_container_path,
+            container_to_host=config.container_to_host_path,
+            fetch_payload=fetch_photo_payload,
+        )
+        _file_count = fingerprint[2]
+        _dir_count = fingerprint[1]
+        _max_mtime = fingerprint[3]
 
-    # Publicar resultado en las variables compartidas
-    with scan_lock:
-        scan_result = new_files
-        scan_fs_state = fingerprint
-        scan_in_progress = False
+        snapshot = {
+            "version": 1,
+            "created": time.time(),
+            "fs": {"fingerprint": fingerprint},
+            "files": new_files,
+        }
+        try:
+            atomic_write_json(filelist_cache, snapshot)
+            logger.info("File list snapshot written to %s", filelist_cache)
+        except Exception as e:
+            logger.warning("Could not write file list snapshot: %s", str(e))
 
-    # Señalar que (al menos) este scan ha terminado
-    scan_ready_event.set()
+        with scan_lock:
+            scan_result = new_files
+            scan_fs_state = fingerprint
+            scan_in_progress = False
 
-    logger.info(
-        "Background scan finished: %d files, %d dirs, max_mtime=%.0f",
-        file_count, dir_count, max_mtime
-    )
+        scan_ready_event.set()
+        logger.info(
+            "Background scan finished: %s files, %s dirs, max_mtime=%s",
+            _file_count,
+            _dir_count,
+            _max_mtime,
+        )
+    except Exception:
+        with scan_lock:
+            scan_in_progress = False
+        scan_ready_event.set()
+        raise
+  
     
 def snapshot_is_usable(snapshot, fs_state, rootfolder, max_age_seconds):
     """

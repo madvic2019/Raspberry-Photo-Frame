@@ -50,6 +50,67 @@ SHOW_WEATHER_TIME = 300 # time to show weather info in seconds
 LOG_FILE = 'framegeo.log' # log file name
 LOG_LEVEL = 'INFO' # DEBUG, INFO, WARNING, ERROR, CRITICAL
 SOLAR_SERVER = 'http://bilbo.local:1880/ui'
+NAMES_LIST_URL = 'http://frodo.local:8223/api/photos/list?path='
+BASE_HOST_PATH = "/mnt/frodomedia"
+BASE_CONTAINER_PATH = "/media"
+mounts = {BASE_HOST_PATH:BASE_CONTAINER_PATH}
+
+from pathlib import PurePosixPath
+
+def container_to_host_path(
+    container_path: str,
+    container_mount: str = BASE_CONTAINER_PATH,
+    host_mount: str = BASE_HOST_PATH,
+) -> str:
+    """Convert a container path under `container_mount` to a host path under `host_mount`."""
+    mount_src = PurePosixPath(container_mount)
+    mount_dst = PurePosixPath(host_mount)
+    target = PurePosixPath(container_path)
+
+    if not target.is_absolute():
+        raise ValueError(f"Expected an absolute container path, got: {container_path!r}")
+
+    if not target.is_relative_to(mount_src):
+        raise ValueError(
+            f"Path {container_path!r} is outside container mount {container_mount!r}"
+        )
+
+    rel_path = target.relative_to(mount_src)
+    return str(mount_dst / rel_path)
+
+
+from collections.abc import Mapping
+
+def host_to_container_path(
+    host_path: str,
+    mounts: Mapping[str, str] | None = None,
+) -> str:
+    """Convert a host path to a container path using `{host_mount: container_mount}` mappings."""
+    if mounts is None:
+        mounts = {"/mnt/frodomedia": "/media"}
+
+    target = PurePosixPath(host_path)
+    if not target.is_absolute():
+        raise ValueError(f"Expected an absolute host path, got: {host_path!r}")
+
+    if ".." in target.parts:
+        raise ValueError(f"Path traversal ('..') is not allowed: {host_path!r}")
+
+    # Sort by most specific host mount first to handle nested mounts
+    sorted_mounts = sorted(
+        ((PurePosixPath(h), PurePosixPath(c)) for h, c in mounts.items()),
+        key=lambda pair: len(pair[0].parts),
+        reverse=True,
+    )
+
+    for host_mount, container_mount in sorted_mounts:
+        if target.is_relative_to(host_mount):
+            rel_path = target.relative_to(host_mount)
+            return str(container_mount / rel_path)
+
+    raise ValueError(f"Host path {host_path!r} does not match any configured mount.")
+
+
 
 FPS = 20
 FIT = True
