@@ -440,7 +440,7 @@ import urllib.request
 from typing import Any
 
 
-def fetch_photo_payload(req_url: str, timeout: float = 10.0) -> dict[str, Any]:
+def fetch_photo_payload(req_url: str, timeout: float = 100.0) -> dict[str, Any]:
     """Fetch and decode the photo cache JSON object from `req_url`."""
     with urllib.request.urlopen(req_url, timeout=timeout) as resp:
         status = getattr(resp, "status", None)
