@@ -1,5 +1,4 @@
 #--coding: utf-8 --
-#!/usr/bin/python
 import platform
 import os,sys
 from PIL import Image, ExifTags, ImageFilter # these are needed for getting exif data from images
